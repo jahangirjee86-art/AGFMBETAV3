@@ -1,0 +1,276 @@
+-- Kavo Library Loader
+local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/xHeptc/Kavo-UI-Library/main/source.lua"))()
+local Window = Library.CreateLib("AGFM BETA V3", "Synapse") -- Title changed as requested
+
+-- =========================================
+-- Core References & Utilities
+-- =========================================
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local TeleportService = game:GetService("TeleportService")
+local RunService = game:GetService("RunService")
+local Lighting = game:GetService("Lighting")
+local HttpService = game:GetService("HttpService") -- Added for Server Hop
+local LocalPlayer = Players.LocalPlayer
+
+-- Global variables for character parts
+local Character, Humanoid, RootPart, Camera
+
+-- Global variables to store original game settings
+local defaultWalkSpeed, defaultJumpPower
+local lightingSettings = {}
+
+-- Connections that need to be managed
+local connections = {}
+
+-- Main function to safely get and set up the character
+local function setupCharacter(newChar)
+    Character = newChar
+    Humanoid = newChar:WaitForChild("Humanoid")
+    RootPart = newChar:WaitForChild("HumanoidRootPart")
+    Camera = workspace.CurrentCamera
+
+    -- Store the game's default values for this character
+    defaultWalkSpeed = Humanoid.WalkSpeed
+    defaultJumpPower = Humanoid.JumpPower
+    
+    -- When a new character loads, re-apply any toggles that were active
+    for feature, state in pairs(getgenv().activeStates or {}) do
+        if state and connections[feature] and connections[feature].callback then
+            connections[feature].callback(true) -- Reactivate the feature
+        end
+    end
+end
+
+-- Function to load external scripts safely
+local function loadExternalScript(url, name)
+    pcall(function()
+        loadstring(game:HttpGet(url, true))()
+        print("Loaded: " .. name)
+    end)
+end
+
+-- Function to safely manage connections and states
+local function createManagedToggle(name, callback)
+    getgenv().activeStates = getgenv().activeStates or {}
+    getgenv().activeStates[name] = false
+    
+    connections[name] = {callback = callback, connection = nil}
+    
+    return function(state)
+        getgenv().activeStates[name] = state
+        -- Disconnect any previous connection to prevent duplicates
+        if connections[name].connection and connections[name].connection.Connected then
+            connections[name].connection:Disconnect()
+        end
+        -- Run the callback which will handle the logic and create a new connection if needed
+        callback(state)
+    end
+end
+
+-- =========================================
+-- Main Tab (FIXED MOVEMENT)
+-- =========================================
+local mainTab = Window:NewTab("Main")
+local playerSection = mainTab:NewSection("Player Movement")
+
+-- [FIXED] WalkSpeed System
+local customWalkSpeed = 16
+playerSection:NewToggle("Enable Custom WalkSpeed", "Allows you to change your WalkSpeed.", createManagedToggle("WalkSpeed", function(state)
+    if state and Humanoid then
+        connections.WalkSpeed.connection = RunService.Stepped:Connect(function()
+            if Humanoid then Humanoid.WalkSpeed = customWalkSpeed end
+        end)
+    elseif Humanoid then
+        Humanoid.WalkSpeed = defaultWalkSpeed -- Reset to game's default
+    end
+end))
+playerSection:NewSlider("WalkSpeed", "Adjusts your custom movement speed.", 16, 250, 16, function(val) customWalkSpeed = val end)
+
+-- [FIXED] JumpPower System
+local customJumpPower = 50
+playerSection:NewToggle("Enable Custom JumpPower", "Allows you to change your JumpPower.", createManagedToggle("JumpPower", function(state)
+    if state and Humanoid then
+        connections.JumpPower.connection = RunService.Stepped:Connect(function()
+            if Humanoid then Humanoid.JumpPower = customJumpPower end
+        end)
+    elseif Humanoid then
+        Humanoid.JumpPower = defaultJumpPower -- Reset to game's default
+    end
+end))
+playerSection:NewSlider("JumpPower", "Adjusts your custom jump height.", 50, 500, 50, function(val) customJumpPower = val end)
+
+-- [FIXED] Fly Toggle
+local flySpeed = 50
+local bodyVelocity, bodyGyro
+playerSection:NewToggle("Toggle Fly", "Activates a stable, physics-based fly.", createManagedToggle("Fly", function(state)
+    if not RootPart or not Humanoid then return end
+    
+    if state then
+        Humanoid:ChangeState(Enum.HumanoidStateType.Physics)
+        bodyGyro = Instance.new("BodyGyro", RootPart)
+        bodyGyro.MaxTorque = Vector3.new(9e9, 9e9, 9e9)
+        bodyVelocity = Instance.new("BodyVelocity", RootPart)
+        bodyVelocity.MaxForce = Vector3.new(9e9, 9e9, 9e9)
+
+        connections.Fly.connection = RunService.RenderStepped:Connect(function()
+            local moveDir = Vector3.new()
+            if UserInputService:IsKeyDown(Enum.KeyCode.W) then moveDir = moveDir + Camera.CFrame.LookVector end
+            if UserInputService:IsKeyDown(Enum.KeyCode.S) then moveDir = moveDir - Camera.CFrame.LookVector end
+            if UserInputService:IsKeyDown(Enum.KeyCode.A) then moveDir = moveDir - Camera.CFrame.RightVector end
+            if UserInputService:IsKeyDown(Enum.KeyCode.D) then moveDir = moveDir + Camera.CFrame.RightVector end
+            
+            local vertical = 0
+            if UserInputService:IsKeyDown(Enum.KeyCode.Space) then vertical = flySpeed end
+            if UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then vertical = -flySpeed end
+
+            bodyGyro.CFrame = Camera.CFrame
+            bodyVelocity.Velocity = (moveDir.Magnitude > 0 and moveDir.Unit * flySpeed or Vector3.zero) + Vector3.new(0, vertical, 0)
+        end)
+    else
+        if bodyGyro then bodyGyro:Destroy() end
+        if bodyVelocity then bodyVelocity:Destroy() end
+        Humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
+    end
+end))
+playerSection:NewSlider("Fly Speed", "Adjusts the speed of the fly toggle.", 10, 200, 50, function(val) flySpeed = val end)
+
+-- FOV Slider
+playerSection:NewSlider("FOV", "Adjusts your camera's Field of View.", 10, 120, 70, function(val) if Camera then Camera.FieldOfView = val end end)
+
+-- =========================================
+-- Utility Tab
+-- =========================================
+local utilityTab = Window:NewTab("Utility")
+local playerUtilsSection = utilityTab:NewSection("Player Utilities")
+
+-- [FIXED] Noclip Toggle
+playerUtilsSection:NewToggle("Noclip", "Allows you to walk through walls.", createManagedToggle("Noclip", function(state)
+    if state then
+        connections.Noclip.connection = RunService.Stepped:Connect(function()
+            for _, part in ipairs(Character and Character:GetDescendants() or {}) do
+                if part:IsA("BasePart") and part.CanCollide and part.Parent ~= Humanoid then
+                    part.CanCollide = false
+                end
+            end
+        end)
+    end
+end))
+
+-- Teleport to Player Dropdown
+local function updatePlayerList()
+    local names = {}
+    for _, p in ipairs(Players:GetPlayers()) do if p ~= LocalPlayer then table.insert(names, p.Name) end end
+    return names
+end
+playerUtilsSection:NewDropdown("Teleport to Player", "Select a player.", updatePlayerList(), function(name)
+    local target = Players:FindFirstChild(name)
+    if target and target.Character and target.Character:FindFirstChild("HumanoidRootPart") and RootPart then
+        RootPart.CFrame = target.Character.HumanoidRootPart.CFrame * CFrame.new(0, 5, 0)
+    end
+end)
+playerUtilsSection:NewButton("Kill Player", "Instantly kills your character.", function() if Humanoid then Humanoid.Health = 0 end end)
+
+-- =========================================
+-- Visuals Tab
+-- =========================================
+local visualsTab = Window:NewTab("Visuals")
+local espSection = visualsTab:NewSection("Player ESP")
+local worldSection = visualsTab:NewSection("World Visuals")
+local espElements = {}
+
+espSection:NewToggle("Enable ESP", "See players through walls.", createManagedToggle("ESP", function(state)
+    if state then
+        connections.ESP.connection = RunService.RenderStepped:Connect(function()
+            for p, elements in pairs(espElements) do if not p.Parent then elements.billboard:Destroy(); espElements[p] = nil end end
+            for _, p in ipairs(Players:GetPlayers()) do
+                if p ~= LocalPlayer and p.Character and p.Character:FindFirstChild("Head") then
+                    if not espElements[p] then
+                        local billboard = Instance.new("BillboardGui", game.CoreGui)
+                        billboard.Adornee, billboard.AlwaysOnTop, billboard.Size, billboard.StudsOffset = p.Character.Head, true, UDim2.new(0, 100, 0, 50), Vector3.new(0, 2, 0)
+                        local text = Instance.new("TextLabel", billboard)
+                        text.BackgroundColor3, text.BackgroundTransparency, text.Size, text.TextColor3, text.TextScaled = Color3.new(0,0,0), 0.5, UDim2.new(1,0,1,0), Color3.new(1,1,1), true
+                        espElements[p] = {billboard=billboard, text=text}
+                    end
+                    if RootPart then
+                        espElements[p].text.Text = p.Name .. " [" .. math.floor((p.Character.Head.Position - RootPart.Position).Magnitude) .. "m]"
+                    end
+                elseif espElements[p] then espElements[p].billboard:Destroy(); espElements[p] = nil end
+            end
+        end)
+    else
+        for _, elements in pairs(espElements) do elements.billboard:Destroy() end; espElements = {}
+    end
+end))
+
+worldSection:NewToggle("Full Bright", "Removes shadows.", createManagedToggle("FullBright", function(state)
+    if state then
+        lightingSettings = {Brightness=Lighting.Brightness, Ambient=Lighting.Ambient, GlobalShadows=Lighting.GlobalShadows}
+        Lighting.Brightness, Lighting.Ambient, Lighting.GlobalShadows = 2, Color3.fromRGB(180,180,180), false
+    elseif lightingSettings.Brightness then
+        Lighting.Brightness, Lighting.Ambient, Lighting.GlobalShadows = lightingSettings.Brightness, lightingSettings.Ambient, lightingSettings.GlobalShadows
+    end
+end))
+
+-- =========================================
+-- Script Hub Tab
+-- =========================================
+local scriptHubTab = Window:NewTab("Script Hub")
+local hubSection = scriptHubTab:NewSection("Universal Scripts")
+hubSection:NewButton("Infinite Yield", "Loads the Infinite Yield admin script.", function() loadExternalScript('https://raw.githubusercontent.com/EdgeIY/infiniteyield/master/source', "Infinite Yield") end)
+hubSection:NewButton("Piano Hub", "Loads a playable piano script.", function() loadExternalScript("https://raw.githubusercontent.com/hellohellohell012321/TALENTLESS/main/TALENTLESS", "Piano Hub") end) -- ADDED
+hubSection:NewButton("Redz Hub Beta", "Loads the Redz Hub script (Blox Fruits).", function() getgenv().BETA_VERSION = true; loadExternalScript("https://raw.githubusercontent.com/tlredz/Scripts/refs/heads/main/main.luau", "Redz Hub Beta") end)
+hubSection:NewButton("Emotes Hub", "Loads the Emotes Hub script.", function() loadExternalScript("https://rawscripts.net/raw/Universal-Script-FE-SILLY-EMOTES-ORIGIN-51285", "Emotes Hub") end)
+
+-- =========================================
+-- UI Settings Tab
+-- =========================================
+local settingsTab = Window:NewTab("UI Settings")
+local uiSection = settingsTab:NewSection("User Interface")
+uiSection:NewKeybind("Toggle UI", "Hides or shows the script menu.", Enum.KeyCode.RightControl, function() Library:ToggleUI() end)
+
+-- [ADDED] Server Controls Section
+local serverSection = settingsTab:NewSection("Server Controls")
+serverSection:NewButton("Rejoin", "Rejoins the current server.", function() pcall(function() TeleportService:Teleport(game.PlaceId, LocalPlayer) end) end)
+serverSection:NewButton("Leave", "Leaves the current game.", function() pcall(function() LocalPlayer:Kick("Leaving...") end) end)
+serverSection:NewButton("Server Hop", "Joins a different public server.", function()
+    local success, err = pcall(function()
+        local servers = HttpService:JSONDecode(game:HttpGet("https://games.roblox.com/v1/games/"..game.PlaceId.."/servers/Public?sortOrder=Asc&limit=100")).data
+        local validServers = {}
+        for _, server in ipairs(servers) do
+            if server.playing < server.maxPlayers and server.id ~= game.JobId then
+                table.insert(validServers, server.id)
+            end
+        end
+        if #validServers > 0 then
+            local randomServer = validServers[math.random(1, #validServers)]
+            TeleportService:TeleportToPlaceInstance(game.PlaceId, randomServer, LocalPlayer)
+        end
+    end)
+    if not success then warn("Server hop failed:", err) end
+end)
+serverSection:NewButton("Join Smallest Server", "Finds the server with the fewest players.", function()
+    local success, err = pcall(function()
+        local servers = HttpService:JSONDecode(game:HttpGet("https://games.roblox.com/v1/games/"..game.PlaceId.."/servers/Public?sortOrder=Asc&limit=100")).data
+        local smallestServer, minPlayers = nil, math.huge
+        for _, server in ipairs(servers) do
+            if server.playing < minPlayers and server.id ~= game.JobId then
+                minPlayers = server.playing
+                smallestServer = server.id
+            end
+        end
+        if smallestServer then
+            TeleportService:TeleportToPlaceInstance(game.PlaceId, smallestServer, LocalPlayer)
+        end
+    end)
+    if not success then warn("Failed to join smallest server:", err) end
+end)
+
+
+-- =========================================
+-- Script Initialization
+-- =========================================
+if LocalPlayer.Character then setupCharacter(LocalPlayer.Character) end
+LocalPlayer.CharacterAdded:Connect(setupCharacter)
+
+print("AGFM BETA V3 - UI Loaded Successfully!")
